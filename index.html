@@ -456,36 +456,71 @@ function applyTranscript(t) {
 }
 $('b-parse').onclick = function () { applyTranscript($('t-transcript').value); };
 
-var rec = null, listening = false;
+var rec = null, listening = false, micTimer = null, micSession = 0;
+function stopMic() {
+  clearTimeout(micTimer); micTimer = null; listening = false;
+  $('mic').classList.remove('live');
+  document.querySelector('.band').classList.remove('listening');
+  $('mic-t').textContent = t('mic-idle');
+  $('mic').setAttribute('aria-pressed', 'false');
+}
+function voiceMsg(m) { var el = $('voice-msg'); el.textContent = m; el.classList.toggle('hidden', !m); }
+function micHint(hi, en) { return lang === 'en' ? en : hi; }
 $('mic').onclick = function () {
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { voiceMsg(t('voice-nosr')); return; }
-  if (listening) { try { rec.stop(); } catch (e) {} return; }
+  if (listening) {
+    clearTimeout(micTimer);
+    var endingSession = micSession, endingEngine = rec;
+    try { endingEngine.stop(); } catch (e) {}
+    if (listening) micTimer = setTimeout(function () { if (endingSession !== micSession) return; try { endingEngine.abort(); } catch (e) {} stopMic(); }, 1500);
+    return;
+  }
+  var session = ++micSession, heard = '', failed = false, finalHeard = false;
+  var engine;
+  function finish() {
+    if (session !== micSession) return;
+    if (heard && !finalHeard && !failed) applyTranscript(heard);
+    stopMic();
+    if (!failed) voiceMsg(heard ? micHint('बात लिख दी है। नाम और रकम जाँचें, फिर सेव करें।', 'Your words are ready. Check the name and amount, then save.') : micHint('आवाज़ साफ़ नहीं मिली। फिर बोलें या टाइप करें।', 'No clear speech received. Try again or type your entry.'));
+  }
   try {
-    rec = new SR();
-    rec.lang = 'hi-IN'; rec.interimResults = true; rec.continuous = false;
-    rec.onresult = function (ev) {
+    window.speechSynthesis && window.speechSynthesis.cancel();
+    engine = rec = new SR();
+    engine.lang = 'hi-IN'; engine.interimResults = true; engine.continuous = false;
+    engine.onresult = function (ev) {
+      if (session !== micSession) return;
       var fin = '', interim = '';
-      for (var i = 0; i < ev.results.length; i++) { var r = ev.results[i]; if (r.isFinal) fin += r[0].transcript; else interim += r[0].transcript; }
-      if (fin) applyTranscript(fin.trim()); else $('t-transcript').value = (fin + interim).trim();
+      for (var i = 0; i < ev.results.length; i++) {
+        var r = ev.results[i]; if (r.isFinal) fin += r[0].transcript + ' '; else interim += r[0].transcript + ' ';
+      }
+      heard = (fin + interim).trim();
+      $('t-transcript').value = heard;
+      if (fin.trim()) { applyTranscript(fin.trim()); finalHeard = !interim.trim(); }
     };
-    rec.onerror = function (ev) {
-      stopMic();
+    engine.onerror = function (ev) {
+      if (session !== micSession) return;
+      failed = true; stopMic();
       if (ev && (ev.error === 'not-allowed' || ev.error === 'service-not-allowed')) voiceMsg(t('voice-denied'));
       else voiceMsg(t('voice-err1') + (ev && ev.error ? ' (' + ev.error + ')' : '') + t('voice-err2'));
     };
-    rec.onstart = function () {
-      $('mic').classList.add('live'); document.querySelector('.band').classList.add('listening'); $('mic-t').textContent = t('mic-live');
+    engine.onstart = function () {
+      if (session !== micSession) return;
+      clearTimeout(micTimer);
+      $('mic').classList.add('live'); document.querySelector('.band').classList.add('listening');
+      $('mic-t').textContent = t('mic-live');
+      micTimer = setTimeout(function () { if (session !== micSession) return; try { engine.stop(); } catch (e) {} setTimeout(function () { if (session === micSession && listening) { try { engine.abort(); } catch (e) {} finish(); } }, 1500); }, 20000);
     };
-    rec.onend = function () { stopMic(); };
-    rec.start();
-    listening = true;
-    $('mic-t').textContent = t('mic-wait');
-    voiceMsg('');
-  } catch (e) { voiceMsg(t('voice-fail')); }
+    engine.onend = finish;
+    listening = true; $('mic').setAttribute('aria-pressed', 'true'); $('mic-t').textContent = t('mic-wait'); voiceMsg('');
+    micTimer = setTimeout(function () {
+      if (session !== micSession) return;
+      failed = true; try { engine.abort(); } catch (e) {} stopMic();
+      voiceMsg(micHint('माइक शुरू नहीं हुआ। अनुमति जाँचें और Safari या Chrome में खोलें, या टाइप करें।', 'The mic did not start. Check permission and open in Safari or Chrome, or type your entry.'));
+    }, 8000);
+    engine.start();
+  } catch (e) { failed = true; stopMic(); voiceMsg(t('voice-fail')); }
 };
-function stopMic() { listening = false; $('mic').classList.remove('live'); document.querySelector('.band').classList.remove('listening'); $('mic-t').textContent = t('mic-idle'); }
-function voiceMsg(m) { var el = $('voice-msg'); el.textContent = m; el.classList.toggle('hidden', !m); }
 
 $('b-speak').onclick = function () {
   var meta = TYPES[curType];
